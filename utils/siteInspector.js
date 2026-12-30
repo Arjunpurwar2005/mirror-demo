@@ -72,6 +72,61 @@ function injectBaseTag(html, targetUrl) {
   return `<head>${baseTag}</head>${html}`;
 }
 
+const ASSET_TAG = /<(link|script|img)\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+
+/**
+ * Returns the absolute URL a <link>/<script>/<img> tag loads if it lives on
+ * the target site's own origin, otherwise null.
+ */
+function sameOriginAssetUrl(tag, targetUrl) {
+  const match = tag.match(/\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  if (!match) return null;
+  try {
+    const url = new URL((match[1] ?? match[2] ?? match[3]).trim(), targetUrl);
+    // Cloudflare serves /cdn-cgi/ itself, without the site's own headers.
+    if (url.pathname.startsWith('/cdn-cgi/')) return null;
+    return url.origin === new URL(targetUrl).origin ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Some sites send Cross-Origin-Resource-Policy: same-origin on their CSS,
+ * scripts and images, so the browser refuses to load them on our mirrored
+ * page and it shows up unstyled. That header only applies to non-CORS
+ * requests, so if the site also sends Access-Control-Allow-Origin: *, adding
+ * a crossorigin attribute makes the assets load.
+ *
+ * One asset is probed first, because adding crossorigin on a site without
+ * that CORS header would break assets that currently load fine.
+ */
+async function allowCrossOriginAssets(html, targetUrl) {
+  const assetTags = (html.match(ASSET_TAG) || []).filter((tag) => sameOriginAssetUrl(tag, targetUrl));
+  const probeTag = assetTags.find((tag) => /^<link\b/i.test(tag) && /\brel\s*=\s*["']?stylesheet\b/i.test(tag))
+    || assetTags.find((tag) => !/^<link\b/i.test(tag));
+  if (!probeTag) return html;
+
+  let headers;
+  try {
+    ({ headers } = await axios.head(sameOriginAssetUrl(probeTag, targetUrl), {
+      timeout: REQUEST_TIMEOUT_MS,
+      headers: { 'User-Agent': USER_AGENT },
+    }));
+  } catch {
+    return html;
+  }
+
+  const blocked = /^same-(origin|site)$/i.test((headers['cross-origin-resource-policy'] || '').trim());
+  const corsAllowed = (headers['access-control-allow-origin'] || '').trim() === '*';
+  if (!blocked || !corsAllowed) return html;
+
+  return html.replace(ASSET_TAG, (tag, name) => {
+    if (/\scrossorigin\b/i.test(tag) || !sameOriginAssetUrl(tag, targetUrl)) return tag;
+    return `<${name} crossorigin${tag.slice(name.length + 1)}`;
+  });
+}
+
 /**
  * Builds the fixed-position Botza widget overlay markup, injected into both
  * the iframe wrapper page and the mirrored HTML page.
@@ -114,6 +169,7 @@ module.exports = {
   checkIframeBlocked,
   fetchHtml,
   injectBaseTag,
+  allowCrossOriginAssets,
   buildWidgetOverlaySnippet,
   buildNavigationBlockerSnippet,
 };

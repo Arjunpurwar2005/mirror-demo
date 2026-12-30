@@ -5,6 +5,7 @@ const Preview = require('../models/Preview');
 const {
   fetchHtml,
   injectBaseTag,
+  allowCrossOriginAssets,
   buildWidgetOverlaySnippet,
   buildNavigationBlockerSnippet,
 } = require('../utils/siteInspector');
@@ -49,7 +50,10 @@ router.get('/:slug', async (req, res) => {
 
   try {
     const rawHtml = await fetchHtml(preview.targetUrl);
-    const withBase = injectBaseTag(rawHtml, preview.targetUrl);
+    const withBase = injectBaseTag(
+      await allowCrossOriginAssets(rawHtml, preview.targetUrl),
+      preview.targetUrl,
+    );
     const injection = `${widgetSnippet(preview)}${buildNavigationBlockerSnippet()}`;
     const withWidget = withBase.replace(/<\/body>/i, `${injection}</body>`);
     res.send(withWidget);
